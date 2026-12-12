@@ -23,6 +23,9 @@ P4HV120261111.img   1,232,064,984 B   MD5 a8717efddf102617257c546ca4946482
 ```
 （与官方服务器 `ETag` 一致，可自行 `curl -I` 校验）
 
+> 只想 **root**、不想看固件？直接去 [root Release](../../releases/tag/root-magisk-26.4)，
+> 一个一步到位的 Magisk 补丁 boot 镜像，刷完就 root。步骤见下面「root（已实测成功）」。
+
 ---
 
 ## 📦 文件清单
@@ -142,15 +145,64 @@ super         0x1D9000    userdata      0x689000
 ./upgrade_tool RD                          # 复位进系统
 ```
 
-### root 思路
+### root（已实测成功，2026-12-12）
 
-1. 取本仓库 `boot.img`（完整 31.09 MB，ramdisk 是真 gzip，含 `/init` + `/fstab.rk30board`）
-2. 用 Magisk 修补 → 得到 `magisk_patched.img`
-3. `upgrade_tool WL 0xC800 magisk_patched.img`
-4. 坏了大不了用原版 `boot.img` 写回去
+**这台机器出厂就是解锁状态**：`ro.boot.verifiedbootstate=orange`、`flash.locked=0`，
+vbmeta `flags=2` 已关签名验证。所以 **只需换 boot，不用动 vbmeta、不用管 AVB**。
 
-> boot 分区起始 LBA `0xC800` = 25 MB，40 MB 长，**跨越 32 MiB 边界**。
-> 写没问题；前 7 MB 可回读校验，之后只写不验。
+已放出修补好的镜像，见 [root Release](../../releases/tag/root-magisk-26.4)：
+
+```
+magisk-patched-boot-P4HV120261111.img   32,868,352 B   MD5 925423a67238b3bf7ab620115ca6f791
+```
+
+步骤（全程**不需要按任何键**）：
+
+```bash
+adb reboot fastboot
+fastboot getvar unlocked            # 期望 yes
+fastboot getvar partition-size:boot # 期望 0x2800000（40 MB）
+fastboot flash boot magisk-patched-boot-P4HV120261111.img
+fastboot reboot
+```
+
+实测：`Sending 'boot' (32098 KB) OKAY [1.021s]` + `Writing 'boot' OKAY [0.524s]`，
+重启约 39 秒进系统，系统版本仍是 `P4HV120261111`。
+
+验证 root 生效：
+
+```bash
+adb shell ls -l /system/bin/su      # -> ./magisk
+adb shell su -V                     # 26400
+adb shell su -v                     # 26.4:MAGISKSU
+adb shell ps -A -o PID,USER,NAME | grep magisk   # magiskd 以 root 运行
+```
+
+回退（完全可逆）：
+
+```bash
+adb reboot fastboot
+fastboot flash boot boot.img        # 本仓库原厂 boot，31.09 MB
+fastboot reboot
+```
+
+⚠️ 三条实测教训，能省你一晚上：
+
+1. **别用 `adb reboot loader`**。这个固件会进一个「死的」U-Boot rockusb：枚举成
+   `2207:330d / Mode=Loader`、SerialNo 能读出，但 `TD`/`RCI`/`RID`/`WL` 全部超时，
+   `clear_halt` 之后命令能写进去却收不到 CSW（控制通道 `GET_MAX_LUN` 还正常，
+   厂商 EP0 请求全 STALL）。**只能长按电源 10 秒物理断电**。断电重启后 U-Boot 会自己
+   清掉 misc 里的 `bootloader` 标记，不会循环回 loader。
+2. **RK 的 fastboot 没有 `boot` 命令**：`fastboot boot` 直接回
+   `FAILED (remote: 'Unrecognized command boot')`，想「先试启再刷」做不到，只能刷进去再验
+   —— 所以刷之前一定确认手上有原厂的 `boot.img`。
+3. **`su -c` 一开始会被拒**（logcat：`Magisk : su: request rejected (2000)`）：
+   Magisk 的授权框只挂约 10 秒，超时自动拒绝。不是没 root，在设备屏幕上点一次
+   「允许」就永久放行。
+
+> 补丁镜像可跨机使用的前提：**同型号 + 同固件 `P4HV120261111`**。boot 里带的是原厂内核与
+> ramdisk，Magisk 的数据都落在 `/data`，所以同版本固件的机器可以直接刷这一个文件。
+> 固件版本不同就别用，自己按上面 `root 思路` 重新修补。
 
 ---
 
@@ -196,3 +248,18 @@ Includes the full `RKFW/RKAF` package plus extracted partitions (`boot`, `super`
    are worthless, but *writes* are fine.
 2. In MaskROM mode the loader download goes over **EP0 control transfers**, not bulk —
    that's why most flashing tools time out.
+
+**Root is confirmed working.** The bootloader ships unlocked (`verifiedbootstate=orange`,
+`flash.locked=0`) and vbmeta has verification disabled, so only `boot` needs replacing.
+A pre-patched Magisk 26.4 boot image is in the
+[root release](../../releases/tag/root-magisk-26.4):
+
+```bash
+adb reboot fastboot
+fastboot flash boot magisk-patched-boot-P4HV120261111.img
+fastboot reboot
+```
+
+Rollback is the stock `boot.img` from this repo. Do **not** use `adb reboot loader` on this
+firmware — it drops into a dead U-Boot rockusb that ignores every command, and only a
+10-second power-button hold gets you out.
