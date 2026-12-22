@@ -23,8 +23,15 @@ P4HV120261111.img   1,232,064,984 B   MD5 a8717efddf102617257c546ca4946482
 ```
 （与官方服务器 `ETag` 一致，可自行 `curl -I` 校验）
 
-> 只想 **root**、不想看固件？直接去 [root Release](../../releases/tag/root-magisk-26.4)，
-> 一个一步到位的 Magisk 补丁 boot 镜像，刷完就 root。步骤见下面「root（已实测成功）」。
+> 想 **root** 这台机器？root 方法、脚本与补丁 boot 镜像已拆分到独立仓库
+> **[Ykls53/EEGO-P4-Pro-Root](https://github.com/Ykls53/EEGO-P4-Pro-Root)**（MITNC-1.0 授权）。
+> 本仓库只保留官方固件镜像，不声明许可。
+
+### P4HV120261217（官方增量 OTA，非整包）
+
+官方增量 OTA `P4-261111-261217.zip` 和用包内 `boot.img.p` 还原出的新原厂 `boot-P4HV120261217.img`
+在 [Release `P4HV120261217`](../../releases/tag/P4HV120261217)。只能在原厂 `P4HV120261111` 上增量升级；
+官方没有放出 `P4HV120261217` 的完整整包镜像。
 
 ---
 
@@ -38,7 +45,7 @@ P4HV120261111.img   1,232,064,984 B   MD5 a8717efddf102617257c546ca4946482
 ### 解包后的分区（省得自己拆）
 | 文件 | 大小 | MD5 | 用途 |
 |---|---|---|---|
-| `boot.img` | 31.09 MB | `c72d3d867332e27d4aaa8a023c52ccc6` | **内核 + ramdisk，root/修补用这个** |
+| `boot.img` | 31.09 MB | `c72d3d867332e27d4aaa8a023c52ccc6` | 原厂 boot（内核 + ramdisk） |
 | `super.img` | 1.05 GB | `f92b80c1b2b33c6321cf479f3d2a27da` | 动态分区容器（system/vendor/product），**Android sparse 格式** |
 | `recovery.img` | 59.64 MB | `691c579d2a4d120bfe00282d32f73fed` | recovery |
 | `uboot.img` | 4.00 MB | `b12fd8f2e0e8448fc940668f9b5fbf6c` | U-Boot |
@@ -123,6 +130,14 @@ crc32:     数据 4 字节，不输出
 
 遇到这个换命令行工具（`rkdeveloptool` / `upgrade_tool` 只看 CSW status，不做这个检查）。
 
+### 6. 别用 `adb reboot loader`
+
+这个固件会进一个「死的」U-Boot rockusb：枚举成 `2207:330d / Mode=Loader`、SerialNo 能读出，
+但 `TD`/`RCI`/`RID`/`WL` 全部超时，`clear_halt` 之后命令能写进去却收不到 CSW
+（控制通道 `GET_MAX_LUN` 还正常，厂商 EP0 请求全 STALL）。**只能长按电源 10 秒物理断电**。
+断电重启后 U-Boot 会自己清掉 misc 里的 `bootloader` 标记，不会循环回 loader，boot 分区也不会被动过。
+刷机走 fastboot：`adb reboot fastboot`（RK 的 fastboot 没有 `boot` 命令，不能先试启再刷）。
+
 ---
 
 ## 🔧 常用操作
@@ -145,64 +160,13 @@ super         0x1D9000    userdata      0x689000
 ./upgrade_tool RD                          # 复位进系统
 ```
 
-### root（已实测成功，2026-12-12）
+### root
 
-**这台机器出厂就是解锁状态**：`ro.boot.verifiedbootstate=orange`、`flash.locked=0`，
-vbmeta `flags=2` 已关签名验证。所以 **只需换 boot，不用动 vbmeta、不用管 AVB**。
+root 方法、修补脚本与补丁 boot 镜像已拆分到独立仓库
+**[Ykls53/EEGO-P4-Pro-Root](https://github.com/Ykls53/EEGO-P4-Pro-Root)**（MITNC-1.0 授权）。
 
-已放出修补好的镜像，见 [root Release](../../releases/tag/root-magisk-26.4)：
-
-```
-magisk-patched-boot-P4HV120261111.img   32,868,352 B   MD5 925423a67238b3bf7ab620115ca6f791
-```
-
-步骤（全程**不需要按任何键**）：
-
-```bash
-adb reboot fastboot
-fastboot getvar unlocked            # 期望 yes
-fastboot getvar partition-size:boot # 期望 0x2800000（40 MB）
-fastboot flash boot magisk-patched-boot-P4HV120261111.img
-fastboot reboot
-```
-
-实测：`Sending 'boot' (32098 KB) OKAY [1.021s]` + `Writing 'boot' OKAY [0.524s]`，
-重启约 39 秒进系统，系统版本仍是 `P4HV120261111`。
-
-验证 root 生效：
-
-```bash
-adb shell ls -l /system/bin/su      # -> ./magisk
-adb shell su -V                     # 26400
-adb shell su -v                     # 26.4:MAGISKSU
-adb shell ps -A -o PID,USER,NAME | grep magisk   # magiskd 以 root 运行
-```
-
-回退（完全可逆）：
-
-```bash
-adb reboot fastboot
-fastboot flash boot boot.img        # 本仓库原厂 boot，31.09 MB
-fastboot reboot
-```
-
-⚠️ 三条实测教训，能省你一晚上：
-
-1. **别用 `adb reboot loader`**。这个固件会进一个「死的」U-Boot rockusb：枚举成
-   `2207:330d / Mode=Loader`、SerialNo 能读出，但 `TD`/`RCI`/`RID`/`WL` 全部超时，
-   `clear_halt` 之后命令能写进去却收不到 CSW（控制通道 `GET_MAX_LUN` 还正常，
-   厂商 EP0 请求全 STALL）。**只能长按电源 10 秒物理断电**。断电重启后 U-Boot 会自己
-   清掉 misc 里的 `bootloader` 标记，不会循环回 loader。
-2. **RK 的 fastboot 没有 `boot` 命令**：`fastboot boot` 直接回
-   `FAILED (remote: 'Unrecognized command boot')`，想「先试启再刷」做不到，只能刷进去再验
-   —— 所以刷之前一定确认手上有原厂的 `boot.img`。
-3. **`su -c` 一开始会被拒**（logcat：`Magisk : su: request rejected (2000)`）：
-   Magisk 的授权框只挂约 10 秒，超时自动拒绝。不是没 root，在设备屏幕上点一次
-   「允许」就永久放行。
-
-> 补丁镜像可跨机使用的前提：**同型号 + 同固件 `P4HV120261111`**。boot 里带的是原厂内核与
-> ramdisk，Magisk 的数据都落在 `/data`，所以同版本固件的机器可以直接刷这一个文件。
-> 固件版本不同就别用，自己按上面 `root 思路` 重新修补。
+升级或卸载 root 时恢复原厂用本仓库 Release `P4HV120261111` 里的 `boot.img`
+（MD5 `c72d3d867332e27d4aaa8a023c52ccc6`）；`P4HV120261217` 的原厂 boot 见 Release `P4HV120261217`。
 
 ---
 
@@ -227,9 +191,11 @@ fastboot reboot
 
 ## ⚖️ 来源与免责
 
-- 固件版权归 **EEGO / 相应权利人**所有。本仓库仅为**镜像**，方便官方 OTA 入口难找的用户取用；
-  原始分发地址已在顶部注明。
-- 刷机有风险，变砖自负。本仓库文件均从官方 CDN 原样下载并校验 MD5，未做任何修改。
+- **本仓库不附 LICENSE、不声明任何许可。** 固件镜像（含解包分区）版权归 **EEGO / 相应权利人**所有，
+  这里只是转存镜像，方便官方 OTA 入口难找的用户取用；原始分发地址已在顶部注明。
+- 刷机有风险，变砖自负。本仓库文件均来自官方 CDN 原样下载，未做任何修改
+  （`boot-P4HV120261217.img` 是用官方增量 OTA 包里的 `boot.img.p` 按原厂 `boot.img` 还原，
+  SHA1 与官方 `updater-script` 里的目标值一致）。
 - 若权利人认为不妥，提 issue 即删。
 
 ---
@@ -243,23 +209,21 @@ Firmware build **`P4HV120261111`**. Files are byte-identical to the vendor OTA C
 Includes the full `RKFW/RKAF` package plus extracted partitions (`boot`, `super`, `recovery`,
 `uboot`, `trust`, `vbmeta`, `dtbo`, `misc`, `baseparameter`, `bootloader`).
 
-**Two gotchas worth knowing:**
+**This repo carries no LICENSE and claims no license over the images** — firmware copyright belongs to
+the manufacturer; files are mirrored as-is from the official CDN.
+
+**Three gotchas worth knowing:**
 1. Rockchip U-Boot fakes reads beyond **32 MiB** with `memset(buf, 0xcc, ...)` — reads there
    are worthless, but *writes* are fine.
 2. In MaskROM mode the loader download goes over **EP0 control transfers**, not bulk —
    that's why most flashing tools time out.
+3. Do **not** use `adb reboot loader` on this firmware — it drops into a dead U-Boot rockusb that
+   ignores every command, and only a 10-second power-button hold gets you out. Use
+   `adb reboot fastboot` instead.
 
-**Root is confirmed working.** The bootloader ships unlocked (`verifiedbootstate=orange`,
-`flash.locked=0`) and vbmeta has verification disabled, so only `boot` needs replacing.
-A pre-patched Magisk 26.4 boot image is in the
-[root release](../../releases/tag/root-magisk-26.4):
+**Looking for root?** Root method, scripts and the Magisk-patched boot images live in a separate repo:
+[Ykls53/EEGO-P4-Pro-Root](https://github.com/Ykls53/EEGO-P4-Pro-Root) (MITNC-1.0).
 
-```bash
-adb reboot fastboot
-fastboot flash boot magisk-patched-boot-P4HV120261111.img
-fastboot reboot
-```
-
-Rollback is the stock `boot.img` from this repo. Do **not** use `adb reboot loader` on this
-firmware — it drops into a dead U-Boot rockusb that ignores every command, and only a
-10-second power-button hold gets you out.
+**`P4HV120261217`** exists only as an official incremental OTA (`P4-261111-261217.zip`) plus the stock
+`boot-P4HV120261217.img` reconstructed from its `boot.img.p` — see Release `P4HV120261217`.
+There is no full `P4HV120261217` image from the vendor yet.
